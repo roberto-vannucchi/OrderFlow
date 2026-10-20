@@ -60,7 +60,8 @@ Asynchronous flow, triggered by Application after an order is created:
 - **Mapster** — DTO ↔ Command/Domain mapping, convention-based and explicit (`IRegister` + `Scan`)
 - **RabbitMQ** — async queue, message-driven cache refresh
 - **Redis** — read cache for orders by status, kept fresh by the queue consumer (no TTL, event-driven only)
-- **OpenTelemetry** (planned) — tracing/metrics/logs
+- **Serilog + Loki + Grafana** — structured JSON logs, request-scoped `CorrelationId` enrichment, queried via LogQL in Grafana Explore
+- **OpenTelemetry** (planned) — tracing/metrics, dashboarded in the same Grafana instance already running for logs
 - **Testcontainers** (planned) — integration tests against real Postgres/RabbitMQ
 
 ## Roadmap
@@ -77,14 +78,14 @@ Asynchronous flow, triggered by Application after an order is created:
 - [x] DTO ↔ Command/Domain mapper with Mapster — convention-based and explicit mapping (`OrderReference` computed via `IRegister`)
 - [x] Async queue (RabbitMQ via Wolverine's transport) — `OrderCreated` published on order creation, consumed by the same process
 - [x] Redis read cache — `GetOrdersByStatus` refreshed by the queue consumer, no TTL (demonstrates the pattern; the project's data volume doesn't call for a real performance win)
-- [x] Full order lifecycle — `ConfirmOrder`/`CancelOrder`/`CompleteOrder` commands (`Pending → Confirmed → Completed`, `Cancelled` from any non-completed state) + `OrderStatusChanged` event, keeping both the old and new status caches in sync on every transition (invalid transitions currently surface as raw 500s — tracked by the exception-handling item below)
+- [x] Full order lifecycle — `ConfirmOrder`/`CancelOrder`/`CompleteOrder` commands (`Pending → Confirmed → Completed`, `Cancelled` from any non-completed state) + `OrderStatusChanged` event, keeping both the old and new status caches in sync on every transition
 - [x] Interactive API docs (Scalar) — UI on top of the existing `/openapi/v1.json`, replacing manual `curl` testing
+- [x] Structured logging — Serilog, enriched with a request-scoped `CorrelationId` via custom middleware, shipped to Loki and queried through Grafana Explore (LogQL)
+- [x] Global exception handling (`IExceptionHandler`) + Problem Details (RFC 7807) — domain errors (`InvalidOperationException`) map to `400`, malformed requests (`BadHttpRequestException`) map to their own status, everything else falls back to `500`; replaces the raw connection aborts/stack traces clients used to see
 
 ### Planned
 
-- [ ] Global exception handling middleware (`IExceptionHandler`) + Problem Details (RFC 7807) — standardized error responses instead of raw stack traces
-- [ ] Structured logging — Serilog with request-scoped enrichment (CorrelationId/TraceId), console + file sink; later bridged into OpenTelemetry once tracing lands
-- [ ] Observability — OpenTelemetry (traces, metrics) + dashboard (Grafana or Seq, TBD)
+- [ ] Observability — OpenTelemetry (traces, metrics), dashboarded in the same Grafana instance already used for logs
 - [ ] Resilience — Polly (retry/circuit breaker) on the queue consumer
 - [ ] Authentication — JWT Bearer + Keycloak (not ASP.NET Core Identity — see technical decisions below)
 - [ ] Integration tests with Testcontainers (real Postgres/RabbitMQ, no mocks)
@@ -126,6 +127,10 @@ A targeted patch would avoid two full table scans per event, but breaks down und
 
 Acceptable trade-off at this project's scale. If cache size or query cost ever became a real bottleneck, the correct fix isn't patching the JSON list — it's switching that cache entry to a Redis Hash (`HSET`/`HDEL`, both atomic) keyed by order Id, which means dropping down from `IDistributedCache` to `IConnectionMultiplexer` directly.
 
+### Why Loki/Grafana instead of ELK (Elasticsearch/Kibana)
+
+Loki only indexes labels (e.g. `app=orderflow`), not full log content — cheap to run, filters fast by label then greps the matching chunks. Elasticsearch indexes every field of every log line, which is more powerful for free-text search but far heavier to operate (JVM, sharding, index templates). For a project this size, Loki's lighter footprint wins, and it shares the same Grafana instance already planned for OpenTelemetry metrics/traces — one pane of glass instead of separate tools per signal.
+
 ### Why Wolverine instead of MediatR/MassTransit
 
 MediatR and MassTransit both moved to a commercial licensing model. Wolverine covers CQRS and messaging in a single open-source framework, with official `net10.0` support.
@@ -141,7 +146,7 @@ Too much scaffolding (its own tables, cookie-based by default) for what this pro
 ## Running it (current state)
 
 ```bash
-docker compose up -d          # starts Postgres, RabbitMQ, Redis, RedisInsight
+docker compose up -d          # starts Postgres, RabbitMQ, Redis, RedisInsight, Loki, Grafana
 dotnet ef database update --project src/OrderFlow.Infrastructure --startup-project src/OrderFlow.Api
 dotnet run --project src/OrderFlow.Api
 ```
@@ -151,5 +156,6 @@ Once it's up:
 - API: `https://localhost:7048` (interactive docs via Scalar at `/scalar/v1`, raw OpenAPI spec at `/openapi/v1.json`)
 - RabbitMQ management UI: `http://localhost:15672` (`guest`/`guest@123`)
 - RedisInsight: `http://localhost:5540` (add the `redis:6379` database on first run — use the service name `redis`, not `localhost`, since it runs inside the same Docker network)
+- Grafana: `http://localhost:3000` (`admin`/`admin` on first run) — add Loki as a data source (`http://loki:3100`, same-network service name) if not already configured, then query logs under Explore with `{app="orderflow"} | json`
 
 Full setup instructions (observability, etc.) will be added as each remaining piece ships.

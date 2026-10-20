@@ -25,9 +25,12 @@ builder.Services.AddStackExchangeRedisCache(options =>
     options.Configuration = builder.Configuration.GetConnectionString("Redis");
 });
 
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+builder.Services.AddProblemDetails();
 var app = builder.Build();
 app.UseCorrelationIdMiddleware();
 app.UseSerilogRequestLogging();
+app.UseExceptionHandler();
 
 
 // Configure the HTTP request pipeline.
