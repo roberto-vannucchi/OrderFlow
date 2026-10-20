@@ -61,6 +61,7 @@ Asynchronous flow, triggered by Application after an order is created:
 - **RabbitMQ** — async queue, message-driven cache refresh
 - **Redis** — read cache for orders by status, kept fresh by the queue consumer (no TTL, event-driven only)
 - **Serilog + Loki + Grafana** — structured JSON logs, request-scoped `CorrelationId` enrichment, queried via LogQL in Grafana Explore
+- **Keycloak + JWT Bearer** — OAuth2/OIDC authentication, mutating endpoints require a valid access token
 - **OpenTelemetry** (planned) — tracing/metrics, dashboarded in the same Grafana instance already running for logs
 - **Testcontainers** (planned) — integration tests against real Postgres/RabbitMQ
 
@@ -82,12 +83,12 @@ Asynchronous flow, triggered by Application after an order is created:
 - [x] Interactive API docs (Scalar) — UI on top of the existing `/openapi/v1.json`, replacing manual `curl` testing
 - [x] Structured logging — Serilog, enriched with a request-scoped `CorrelationId` via custom middleware, shipped to Loki and queried through Grafana Explore (LogQL)
 - [x] Global exception handling (`IExceptionHandler`) + Problem Details (RFC 7807) — domain errors (`InvalidOperationException`) map to `400`, malformed requests (`BadHttpRequestException`) map to their own status, everything else falls back to `500`; replaces the raw connection aborts/stack traces clients used to see
+- [x] Authentication — JWT Bearer validated against Keycloak (realm `orderflow`, client `orderflow-api`); all mutating endpoints (`POST /orders*`) require a valid token, reads stay public (not ASP.NET Core Identity — see technical decisions below)
 
 ### Planned
 
 - [ ] Observability — OpenTelemetry (traces, metrics), dashboarded in the same Grafana instance already used for logs
 - [ ] Resilience — Polly (retry/circuit breaker) on the queue consumer
-- [ ] Authentication — JWT Bearer + Keycloak (not ASP.NET Core Identity — see technical decisions below)
 - [ ] Integration tests with Testcontainers (real Postgres/RabbitMQ, no mocks)
 - [ ] CI — GitHub Actions (build, test, publish image)
 - [ ] Full containerization via Docker Compose (API + infra in a single `up`)
@@ -143,10 +144,19 @@ AutoMapper (same author as MediatR) also went commercial. Mapster is genuinely o
 
 Too much scaffolding (its own tables, cookie-based by default) for what this project needs. JWT Bearer + Keycloak demonstrates real OAuth2/OIDC, closer to what production systems actually use.
 
+### JWT validation: dev-only simplifications
+
+Two `TokenValidationParameters`/`JwtBearerOptions` are intentionally relaxed for local dev, both called out explicitly rather than left as silent gaps:
+
+- **`RequireHttpsMetadata = false`** — Keycloak runs plain HTTP locally (`start-dev`, no cert). In production this is never `false`; Keycloak would sit behind HTTPS and this flag would default back to `true`.
+- **`ValidateAudience = false`** — Keycloak's default access token carries `aud: "account"`, not the client id, unless a client scope mapper is added. Acceptable with a single API behind the realm; with multiple APIs sharing one Keycloak instance, this should be tightened (add the mapper, validate the real audience) so one API's token can't be replayed against another.
+
+Roles also need a small adapter: Keycloak puts them under a nested `realm_access.roles` claim, not the flat `role` claim ASP.NET Core's `[Authorize(Roles = ...)]` expects — a `JwtBearerEvents.OnTokenValidated` handler would need to re-map them into `ClaimTypes.Role` claims before role-based authorization works. Not wired up yet (current scope is "authenticated or not", no per-role checks).
+
 ## Running it (current state)
 
 ```bash
-docker compose up -d          # starts Postgres, RabbitMQ, Redis, RedisInsight, Loki, Grafana
+docker compose up -d          # starts Postgres, RabbitMQ, Redis, RedisInsight, Loki, Grafana, Keycloak
 dotnet ef database update --project src/OrderFlow.Infrastructure --startup-project src/OrderFlow.Api
 dotnet run --project src/OrderFlow.Api
 ```
@@ -157,5 +167,6 @@ Once it's up:
 - RabbitMQ management UI: `http://localhost:15672` (`guest`/`guest@123`)
 - RedisInsight: `http://localhost:5540` (add the `redis:6379` database on first run — use the service name `redis`, not `localhost`, since it runs inside the same Docker network)
 - Grafana: `http://localhost:3000` (`admin`/`admin` on first run) — add Loki as a data source (`http://loki:3100`, same-network service name) if not already configured, then query logs under Explore with `{app="orderflow"} | json`
+- Keycloak: `http://localhost:8080/admin` (`admin`/`admin@123` on first run) — one-time setup: create realm `orderflow`, a confidential client `orderflow-api` (Standard flow + Direct access grants enabled), and a user with a non-temporary password, a first name, a last name, and a verified email (Keycloak's default User Profile requires all of those to log in — missing any of them surfaces as a generic `invalid_grant: Account is not fully set up`, not an obvious validation error)
 
 Full setup instructions (observability, etc.) will be added as each remaining piece ships.

@@ -17,7 +17,7 @@ public static class MapApiRoutes
             var command = request.Adapt<CreateOrderCommand>();
             var orderId = await messageBus.InvokeAsync<Guid>(command);
             return Results.Created($"/orders/{orderId}", new { id = orderId });
-        });
+        }).RequireAuthorization();
 
         app.MapGet("/orders/{id:guid}", async (Guid id, IMessageBus messageBus) =>
         {
@@ -37,18 +37,18 @@ public static class MapApiRoutes
         {
             var success = await messageBus.InvokeAsync<bool>(new ConfirmOrderCommand(id));
             return success ? Results.NoContent() : Results.NotFound();
-        });
+        }).RequireAuthorization();
 
         app.MapPost("/orders/{id:guid}/cancel", async (Guid id, IMessageBus messageBus) =>
         {
             var success = await messageBus.InvokeAsync<bool>(new CancelOrderCommand(id));
             return success ? Results.NoContent() : Results.NotFound();
-        });
+        }).RequireAuthorization();
 
         app.MapPost("/orders/{id:guid}/complete", async (Guid id, IMessageBus messageBus) =>
         {
             var success = await messageBus.InvokeAsync<bool>(new CompleteOrderCommand(id));
             return success ? Results.NoContent() : Results.NotFound();
-        });
+        }).RequireAuthorization();
     }
 }

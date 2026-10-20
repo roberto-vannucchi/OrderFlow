@@ -27,7 +27,10 @@ builder.Services.AddStackExchangeRedisCache(options =>
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
+builder.ConfigureAuthentication();
+
 var app = builder.Build();
+
 app.UseCorrelationIdMiddleware();
 app.UseSerilogRequestLogging();
 app.UseExceptionHandler();
@@ -42,6 +45,8 @@ if (app.Environment.IsDevelopment())
 
 app.UseHttpsRedirection();
 
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapApisRoutes();
 
