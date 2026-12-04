@@ -11,6 +11,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.ConfigureRabbitMq();
 builder.ConfigureSerilog();
+builder.ConfigureOpenTelemetry();
 
 TypeAdapterConfig.GlobalSettings.Scan(typeof(CreateOrderCommand).Assembly);
 
